@@ -3,14 +3,18 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/devlikeapro/gows/gows"
 	"github.com/devlikeapro/gows/proto"
 	"github.com/devlikeapro/gows/storage"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -121,4 +125,64 @@ func (s *Server) MarkChatUnread(ctx context.Context, req *__.ChatUnreadRequest) 
 		return nil, err
 	}
 	return &__.Empty{}, nil
+}
+
+// ArchiveChat archives or unarchives a chat via app state patch
+func (s *Server) ArchiveChat(ctx context.Context, req *__.ChatArchiveRequest) (*__.Empty, error) {
+	cli, err := s.Sm.Get(req.GetSession().GetId())
+	if err != nil {
+		return nil, err
+	}
+	jid, err := types.ParseJID(req.GetJid())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	index, err := gows.ChatIndexJID(ctx, cli.Store.LIDs, jid)
+	if errors.Is(err, gows.ErrChatNotArchivable) {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	} else if err != nil {
+		return nil, err
+	}
+
+	version, _, err := cli.Store.AppState.GetAppStateVersion(ctx, string(appstate.WAPatchRegularLow))
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		if cli.RequestAppStateRecovery(appstate.WAPatchRegularLow) {
+			return nil, status.Error(codes.FailedPrecondition, "app state regular_low is not synced yet, the phone was asked to send it, try again in a few seconds")
+		}
+		return nil, status.Error(codes.FailedPrecondition, "app state regular_low is not synced yet, the phone has not answered the last request, try again later")
+	}
+
+	var last *storage.StoredMessage
+	if req.GetArchive() {
+		messages, err := cli.Storage.Messages.GetChatMessages(
+			jid,
+			storage.MessageFilter{},
+			storage.Pagination{Limit: 1, Offset: 0},
+			true,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) == 0 || messages[0] == nil {
+			return nil, status.Error(codes.FailedPrecondition, "the chat has no stored messages, it cannot be archived")
+		}
+		last = messages[0]
+	}
+
+	patch := gows.BuildArchiveChat(index, req.GetArchive(), last)
+	if err = cli.SendAppState(ctx, patch); err != nil {
+		return nil, appStateSendError(err)
+	}
+	return &__.Empty{}, nil
+}
+
+// appStateSendError tells an app state that cannot be written yet from a failed write
+func appStateSendError(err error) error {
+	if strings.Contains(err.Error(), "no app state keys found") {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return err
 }

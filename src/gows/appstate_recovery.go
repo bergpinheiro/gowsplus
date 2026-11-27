@@ -17,6 +17,7 @@ const appStateRecoveryInterval = 6 * time.Hour
 type appStateCoordinator struct {
 	recoveryMu   sync.Mutex
 	recoveryLast map[appstate.WAPatchName]time.Time
+	sendMu       sync.Mutex
 }
 
 // allowAppStateRecovery reports whether a recovery of the collection may be requested now, and marks it as requested.
@@ -43,6 +44,15 @@ func (gows *GoWS) forgetAppStateRecovery(name appstate.WAPatchName) {
 // requestAppStateRecovery asks the phone for a plain copy of a collection whose full sync failed, as WhatsApp Web does.
 func (gows *GoWS) requestAppStateRecovery(evt *events.AppStateSyncError) {
 	gows.recoverOnSyncError(evt, gows.sendPeerMessage)
+}
+
+// RequestAppStateRecovery asks the phone for a collection that never synced, it reports whether the request went out.
+func (gows *GoWS) RequestAppStateRecovery(name appstate.WAPatchName) bool {
+	sent, err := gows.recoverAppState(name, gows.sendPeerMessage)
+	if err != nil {
+		gows.Log.Errorf("Failed to request app state %s recovery: %v", name, err)
+	}
+	return sent
 }
 
 func (gows *GoWS) recoverOnSyncError(evt *events.AppStateSyncError, send func(*waE2E.Message) error) {
