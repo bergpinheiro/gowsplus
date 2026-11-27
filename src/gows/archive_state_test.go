@@ -2,6 +2,7 @@ package gows
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +56,27 @@ func (m *memorySettings) GetSetting(name string) (*storage.Setting, error) {
 	return &setting, nil
 }
 
+type lidMap struct {
+	pnToLID map[types.JID]types.JID
+}
+
+func (f *lidMap) PutManyLIDMappings(context.Context, []store.LIDMapping) error { return nil }
+func (f *lidMap) PutLIDMapping(context.Context, types.JID, types.JID) error    { return nil }
+func (f *lidMap) GetManyLIDsForPNs(context.Context, []types.JID) (map[types.JID]types.JID, error) {
+	return nil, nil
+}
+func (f *lidMap) GetLIDForPN(_ context.Context, pn types.JID) (types.JID, error) {
+	return f.pnToLID[pn], nil
+}
+func (f *lidMap) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	for pn, l := range f.pnToLID {
+		if l == lid {
+			return pn, nil
+		}
+	}
+	return types.EmptyJID, nil
+}
+
 func TestShouldUnarchive(t *testing.T) {
 	yes, no := true, false
 	at := time.Unix(1790000000, 0)
@@ -74,7 +96,9 @@ type archiveStateHarness struct {
 	st       *StorageEventHandler
 	archives *memoryArchives
 	settings *memorySettings
+	lids     *lidMap
 	events   chan interface{}
+	cancel   context.CancelFunc
 }
 
 func newArchiveStateHarness(t *testing.T) *archiveStateHarness {
@@ -88,10 +112,12 @@ func newArchiveStateHarness(t *testing.T) *archiveStateHarness {
 	h := &archiveStateHarness{
 		archives: &memoryArchives{byJID: map[string]storage.ChatArchive{}},
 		settings: &memorySettings{byName: map[string]storage.Setting{}},
-		events:   make(chan interface{}, 8),
+		lids:     &lidMap{pnToLID: map[types.JID]types.JID{}},
+		events:   make(chan interface{}, 64),
+		cancel:   cancel,
 	}
 	gows := &GoWS{
-		Client:  &whatsmeow.Client{Store: &store.Device{}, Log: waLog.Noop},
+		Client:  &whatsmeow.Client{Store: &store.Device{LIDs: h.lids}, Log: waLog.Noop},
 		Context: ctx,
 		events:  h.events,
 	}
@@ -104,14 +130,26 @@ func newArchiveStateHarness(t *testing.T) *archiveStateHarness {
 }
 
 func (h *archiveStateHarness) archive(chat types.JID, at time.Time) {
+	h.archiveAt(chat, at, at)
+}
+
+// archiveAt is an archive of the messages up to rangeAt, changed on the phone at changedAt
+func (h *archiveStateHarness) archiveAt(chat types.JID, rangeAt time.Time, changedAt time.Time) {
 	h.st.handleArchive(&events.Archive{
 		JID:       chat,
-		Timestamp: at,
+		Timestamp: changedAt,
 		Action: &waSyncAction.ArchiveChatAction{
 			Archived:     proto.Bool(true),
-			MessageRange: &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: proto.Int64(at.Unix())},
+			MessageRange: &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: proto.Int64(rangeAt.Unix())},
 		},
 	})
+}
+
+func (h *archiveStateHarness) stored(chat types.JID) *storage.ChatArchive {
+	h.st.archive.chatMu.Lock()
+	defer h.st.archive.chatMu.Unlock()
+	archive, _ := h.archives.GetChatArchive(chat)
+	return archive
 }
 
 func (h *archiveStateHarness) setUnarchiveChats(value bool) {
@@ -163,8 +201,7 @@ func TestUnarchiveOnMessage(t *testing.T) {
 		assert.False(t, out[0].Action.GetArchived())
 		assert.False(t, out[0].FromFullSync)
 		assert.Equal(t, after, out[0].Timestamp)
-		stored, _ := h.archives.GetChatArchive(lid)
-		assert.False(t, stored.Archived)
+		assert.False(t, h.stored(lid).Archived)
 	})
 
 	t.Run("a message sent by this account counts too", func(t *testing.T) {
@@ -216,6 +253,23 @@ func TestUnarchiveOnMessage(t *testing.T) {
 				h.archive(lid, archivedAt)
 				return reaction
 			},
+			"the message is in the same second the archive covers": func(h *archiveStateHarness) *events.Message {
+				h.setUnarchiveChats(true)
+				h.archive(lid, archivedAt)
+				return textMessage(lid, archivedAt, false)
+			},
+			"the message could not be read": func(h *archiveStateHarness) *events.Message {
+				h.setUnarchiveChats(true)
+				h.archive(lid, archivedAt)
+				unread := textMessage(lid, after, false)
+				unread.Message = nil
+				return unread
+			},
+			"the chat is the status broadcast": func(h *archiveStateHarness) *events.Message {
+				h.setUnarchiveChats(true)
+				h.archive(types.StatusBroadcastJID, archivedAt)
+				return textMessage(types.StatusBroadcastJID, after, false)
+			},
 			"the feature is off": func(h *archiveStateHarness) *events.Message {
 				UnarchiveOnMessage = false
 				h.setUnarchiveChats(true)
@@ -242,4 +296,166 @@ func TestHandleArchiveIgnoresAnEntryWithoutAChat(t *testing.T) {
 	h.archive(types.NewJID("0", types.DefaultUserServer), time.Unix(1790000000, 0))
 
 	assert.Empty(t, h.archives.byJID)
+}
+
+func TestUnarchiveOnMessageOfAGroup(t *testing.T) {
+	group := types.NewJID("120363000000000000", types.GroupServer)
+	archivedAt := time.Unix(1790000000, 0)
+	h := newArchiveStateHarness(t)
+	h.setUnarchiveChats(true)
+	h.archive(group, archivedAt)
+
+	h.st.unarchiveOnMessage(textMessage(group, archivedAt.Add(time.Minute), false))
+
+	out := h.emitted()
+	require.Len(t, out, 1)
+	assert.Equal(t, group, out[0].JID)
+}
+
+func TestUnarchiveOnMessageSaysOnceWhenTheStoredChangeIsNewer(t *testing.T) {
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	archivedAt := time.Unix(1790000000, 0)
+	h := newArchiveStateHarness(t)
+	h.setUnarchiveChats(true)
+	// the archive was stored with a time after the message, a clock that is ahead
+	h.archiveAt(lid, archivedAt, archivedAt.Add(time.Hour))
+
+	h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(time.Minute), false))
+	h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(2*time.Minute), false))
+
+	assert.Len(t, h.emitted(), 1)
+	assert.False(t, h.stored(lid).Archived)
+}
+
+func TestUnarchiveOnMessageWithAPhoneNumberAndALID(t *testing.T) {
+	pn := types.NewJID("5511999990000", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	archivedAt := time.Unix(1790000000, 0)
+	after := archivedAt.Add(time.Minute)
+
+	t.Run("the newest row decides, an old row of the other JID does not", func(t *testing.T) {
+		h := newArchiveStateHarness(t)
+		h.lids.pnToLID[pn] = lid
+		h.setUnarchiveChats(true)
+		h.archiveAt(pn, archivedAt, archivedAt)
+		require.NoError(t, h.archives.UpsertChatArchive(&storage.ChatArchive{
+			JID: lid, Archived: false, RangeTimestamp: archivedAt, Timestamp: archivedAt.Add(time.Hour),
+		}))
+
+		h.st.unarchiveOnMessage(textMessage(pn, after, false))
+		h.st.unarchiveOnMessage(textMessage(lid, after, false))
+
+		assert.Empty(t, h.emitted())
+	})
+
+	t.Run("a chat archived under the phone number is found by its LID", func(t *testing.T) {
+		h := newArchiveStateHarness(t)
+		h.lids.pnToLID[pn] = lid
+		h.setUnarchiveChats(true)
+		h.archive(pn, archivedAt)
+
+		h.st.unarchiveOnMessage(textMessage(lid, after, false))
+
+		out := h.emitted()
+		require.Len(t, out, 1)
+		assert.Equal(t, pn, out[0].JID)
+	})
+
+	t.Run("a chat archived under the LID is found by its phone number", func(t *testing.T) {
+		h := newArchiveStateHarness(t)
+		h.lids.pnToLID[pn] = lid
+		h.setUnarchiveChats(true)
+		h.archive(lid, archivedAt)
+
+		h.st.unarchiveOnMessage(textMessage(pn, after, false))
+
+		out := h.emitted()
+		require.Len(t, out, 1)
+		assert.Equal(t, lid, out[0].JID)
+	})
+}
+
+func TestUnarchiveChatsSetting(t *testing.T) {
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	archivedAt := time.Unix(1790000000, 0)
+
+	t.Run("a change of the setting is picked up", func(t *testing.T) {
+		h := newArchiveStateHarness(t)
+		h.setUnarchiveChats(true)
+		h.archive(lid, archivedAt)
+		h.setUnarchiveChats(false)
+
+		h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(time.Minute), false))
+
+		assert.Empty(t, h.emitted())
+	})
+
+	t.Run("a change without an action is ignored", func(t *testing.T) {
+		h := newArchiveStateHarness(t)
+		h.st.handleUnarchiveChatsSetting(&events.UnarchiveChatsSetting{Timestamp: time.Now()})
+		h.archive(lid, archivedAt)
+
+		h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(time.Minute), false))
+
+		assert.Empty(t, h.settings.byName)
+		assert.Empty(t, h.emitted())
+	})
+}
+
+func TestUnarchiveOnMessageDoesNotHoldTheChatStateWhileEmitting(t *testing.T) {
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	other := types.NewJID("987654321", types.HiddenUserServer)
+	archivedAt := time.Unix(1790000000, 0)
+	h := newArchiveStateHarness(t)
+	h.st.gows.events = make(chan interface{}) // nobody reads, the emit blocks
+	h.setUnarchiveChats(true)
+	h.archive(lid, archivedAt)
+
+	emitted := make(chan struct{})
+	go func() {
+		h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(time.Minute), false))
+		close(emitted)
+	}()
+	require.Eventually(t, func() bool { return !h.stored(lid).Archived }, 2*time.Second, time.Millisecond)
+
+	stored := make(chan struct{})
+	go func() {
+		h.archive(other, archivedAt)
+		close(stored)
+	}()
+	select {
+	case <-stored:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the archive state of another chat waited for the blocked emit")
+	}
+
+	h.cancel()
+	select {
+	case <-emitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the emit did not stop with the session")
+	}
+}
+
+func TestArchiveStateIsSafeWithConcurrentEvents(t *testing.T) {
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	archivedAt := time.Unix(1790000000, 0)
+	h := newArchiveStateHarness(t)
+	h.setUnarchiveChats(true)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			h.archive(lid, archivedAt.Add(time.Duration(i)*time.Hour))
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			h.st.unarchiveOnMessage(textMessage(lid, archivedAt.Add(time.Duration(i)*time.Hour+time.Minute), false))
+		}(i)
+	}
+	wg.Wait()
+
+	assert.LessOrEqual(t, len(h.emitted()), 20)
 }

@@ -54,8 +54,7 @@ func getLinkPreviewConfig() LinkPreviewConfig {
 
 // ChatArchiveConfig holds environment-variable overrides for the archive state kept from the phone.
 type ChatArchiveConfig struct {
-	// UnarchiveOnMessage emits chat.archive (archived=false) when a new message takes a chat out of the archive,
-	// the phone does that on its own and sends no update.
+	// UnarchiveOnMessage emits chat.archive (archived=false) when a new message takes a chat out of the archive
 	UnarchiveOnMessage bool `env:"WAHA_GOWS_UNARCHIVE_ON_MESSAGE" envDefault:"true"`
 }
 

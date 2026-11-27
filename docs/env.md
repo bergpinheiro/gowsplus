@@ -50,6 +50,21 @@ WAHA_GOWS_KEEPALIVE_INTERVAL_MIN=8s
 WAHA_GOWS_KEEPALIVE_INTERVAL_MAX=12s
 ```
 
+## Unarchive on a new message
+
+The phone takes an archived chat out of the archive when a new message arrives (unless "Keep chats archived"
+is on) and sends no update for it, so nothing tells the session. GOWS keeps what the phone says about archived
+chats and that setting, and emits `chat.archive` with `archived: false` when a new message does it.
+
+Nothing is guessed: the chat, the setting and the last archived message must all be known. They are known only
+after the phone sends them (archive or unarchive a chat, or change "Keep chats archived"), so right after an
+update no event is emitted until then.
+
+```bash
+# Turn the event off (default: true)
+WAHA_GOWS_UNARCHIVE_ON_MESSAGE=false
+```
+
 ## GOWS Device Props
 
 Low-level device capability flags sent to WhatsApp during session linking.
