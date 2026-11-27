@@ -143,6 +143,10 @@ func main() {
 	log.Infof("Link preview fetch timeout: %s", linkPreviewCfg.FetchTimeout)
 	gows.FetchPreviewTimeout = linkPreviewCfg.FetchTimeout
 
+	chatArchiveCfg := getChatArchiveConfig()
+	log.Infof("Unarchive a chat on a new message: %t", chatArchiveCfg.UnarchiveOnMessage)
+	gows.UnarchiveOnMessage = chatArchiveCfg.UnarchiveOnMessage
+
 	keepAliveCfg := getKeepAliveConfig()
 	if keepAliveCfg.IntervalMin > 0 || keepAliveCfg.IntervalMax > 0 {
 		min, max := gows.SetKeepAliveInterval(keepAliveCfg.IntervalMin, keepAliveCfg.IntervalMax)

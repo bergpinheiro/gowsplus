@@ -13,6 +13,8 @@ type Storage struct {
 	Chats                ChatStorage
 	Groups               GroupStorage
 	ChatEphemeralSetting ChatEphemeralSettingStorage
+	ChatArchive          ChatArchiveStorage
+	Settings             SettingStorage
 	Labels               LabelStorage
 	LabelAssociations    LabelAssociationStorage
 	GroupMemberLabels    GroupMemberLabelStorage

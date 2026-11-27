@@ -42,6 +42,8 @@ func (c *DeviceContainerGows) PutDevice(ctx context.Context, device *store.Devic
 func BuildStorage(container *sqlstorage.GContainer, gows *GoWS, cfg StorageConfig) *storage.Storage {
 	st := &storage.Storage{}
 	st.ChatEphemeralSetting = container.NewChatEphemeralSettingStorage()
+	st.ChatArchive = container.NewChatArchiveStorage()
+	st.Settings = container.NewSettingStorage()
 
 	if cfg.Contacts {
 		st.Contacts = meowstorage.NewContactStorage(gows.Store)

@@ -3,6 +3,7 @@ package gows
 import (
 	"errors"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/avast/retry-go"
@@ -22,6 +23,8 @@ type StorageEventHandler struct {
 	storage *storage.Storage
 	// ignoreJids specifies which types of JIDs should be ignored when processing events.
 	ignoreJids *IgnoreJidsConfig
+	// archiveMu keeps the archive state of a chat from being changed by two events at once
+	archiveMu sync.Mutex
 }
 
 func (st *StorageEventHandler) shouldIgnoreJID(jid types.JID) bool {
@@ -155,6 +158,7 @@ func (st *StorageEventHandler) processEvent(event interface{}) {
 		}
 		st.handleSaveMessage(msg, &status)
 		st.handleMessageEvent(msg)
+		st.unarchiveOnMessage(msg)
 	case *events.Receipt:
 		receipt := event.(*events.Receipt)
 		if st.shouldIgnoreJID(receipt.Chat) {
@@ -203,6 +207,11 @@ func (st *StorageEventHandler) processEvent(event interface{}) {
 			return
 		}
 		st.handleContact(contact)
+	// Archive
+	case *events.Archive:
+		st.handleArchive(event.(*events.Archive))
+	case *events.UnarchiveChatsSetting:
+		st.handleUnarchiveChatsSetting(event.(*events.UnarchiveChatsSetting))
 	// Labels
 	case *events.LabelEdit:
 		st.handleLabelEdit(event.(*events.LabelEdit))

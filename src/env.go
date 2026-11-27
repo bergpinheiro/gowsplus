@@ -52,6 +52,21 @@ func getLinkPreviewConfig() LinkPreviewConfig {
 	return cfg
 }
 
+// ChatArchiveConfig holds environment-variable overrides for the archive state kept from the phone.
+type ChatArchiveConfig struct {
+	// UnarchiveOnMessage emits chat.archive (archived=false) when a new message takes a chat out of the archive,
+	// the phone does that on its own and sends no update.
+	UnarchiveOnMessage bool `env:"WAHA_GOWS_UNARCHIVE_ON_MESSAGE" envDefault:"true"`
+}
+
+func getChatArchiveConfig() ChatArchiveConfig {
+	cfg := ChatArchiveConfig{}
+	if err := env.Parse(&cfg); err != nil {
+		panic(err)
+	}
+	return cfg
+}
+
 // KeepAliveConfig overrides whatsmeow's websocket keepalive ping interval.
 // Useful behind proxies that reap idle tunnels faster than the default ping,
 // which otherwise causes constant "Keepalive timed out" reconnect loops.
