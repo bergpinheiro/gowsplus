@@ -48,6 +48,8 @@ type GoWS struct {
 	// (connect and the FetchReachoutTimelock RPC bypass it).
 	timelockFetchMu   sync.Mutex
 	timelockFetchLast time.Time
+	// appState is shared by the app state patches and recovery requests
+	appState appStateCoordinator
 }
 
 func (gows *GoWS) reissueEvent(event interface{}) {
@@ -161,6 +163,12 @@ func (gows *GoWS) enrichAltJIDs(msg *events.Message) {
 }
 
 func (gows *GoWS) handleEvent(event interface{}) {
+	switch evt := event.(type) {
+	case *events.AppStateSyncError:
+		go gows.requestAppStateRecovery(evt)
+	case *events.AppStateSyncComplete:
+		gows.logAppStateRecovered(evt)
+	}
 	// before storage and reissue read the event concurrently
 	normalizeStatusIDs(event)
 	go gows.reissueEvent(event)
@@ -434,6 +442,7 @@ func BuildSession(
 		sync.Once{},
 		sync.Mutex{},
 		time.Time{},
+		appStateCoordinator{},
 	}
 	gows.Storage = BuildStorage(container, gows, storageCfg)
 	gows.storageEventHandler = &StorageEventHandler{
